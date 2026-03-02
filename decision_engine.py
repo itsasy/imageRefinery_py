@@ -1,6 +1,8 @@
 import time
 from pathlib import Path
 from typing import List
+
+import cv2
 from image_analyzer import ImageAnalyzer
 from typing import Optional
 
@@ -45,6 +47,20 @@ class DecisionEngine:
             total = (
                 resolution_score + compression_score + exif_score + penalty + age_bonus
             )
+
+            # Agrega nítidez
+            img_cv = cv2.imread(str(file_path))
+            if img_cv is not None:
+                sharpness = (
+                    cv2.Laplacian(img_cv, cv2.CV_64F).var() / 1000
+                )  # Normalizado
+                sharpness_score = (
+                    min(max(sharpness, 0) * 1.0) * 25
+                )  # hasta +25 por nitidez
+            else:
+                sharpness_score = 0.0
+
+            total += sharpness_score
             return max(total, 0.0)
         except Exception:
             return 0.0

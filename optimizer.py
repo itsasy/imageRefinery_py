@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copyreg import pickle
 from pathlib import Path
 import shutil
 from typing import Dict
@@ -44,24 +46,71 @@ class Optimizer:
 
         print(f"Encontrados {len(candidates)} candidatos para análisis perceptual")
 
+        # ── CACHÉ DE pHash ──
+        cache_path = self.folder / ".phash_cache.pkl"
+        cache = {}
+        if cache_path.exists():
+            try:
+                with open(cache_path, "rb") as f:
+                    cache = pickle.load(f)
+                print(f"Caché cargado: {len(cache)} entradas previas")
+            except Exception as e:
+                print(f"Error al cargar caché: {e}. Se creará uno nuevo.")
+                cache = {}
+
+        # ── CÁLCULO PARALELO DE pHash CON BARRA ──
         group_manager = GroupManager()
+
         if candidates:
-            print("Anlizando similtud perceptual...")
-            for candidate in tqdm(
-                candidates,
-                desc="Procesando imágenes",
-                unit="imagen",
-                miniters=1,  # Actualiza cada imagen
-                dynamic_ncols=True,
-            ):
-                phash = ImageAnalyzer.compute_phash(candidate)
-                if phash:  # opcional: para depurar
-                    group_manager.add_image(candidate, phash)
-                else:
-                    print(f"Skip {candidate.name}: no se pudo calcular pHash")
+            print("\nCalculando hashes perceptuales en paralelo...")
+
+            def compute_phash_wrapper(file: Path):
+                file_str = str(file)
+                if file_str in cache:
+                    return (file, cache[file_str]["phash"])
+
+                try:
+                    phash = ImageAnalyzer.compute_phash(file)
+                    if phash:
+                        # Guardamos inmediatamente en cache (aunque se guarde al final)
+                        cache[file_str] = {"phash": phash}
+                        return (file, phash)
+                    else:
+                        return None
+                except Exception as e:
+                    print(f"Error calculando pHash para {file.name}: {e}")
+                    return None
+
+            with ThreadPoolExecutor(max_workers=8) as executor:
+                futures = [
+                    executor.submit(compute_phash_wrapper, c) for c in candidates
+                ]
+
+                for future in tqdm(
+                    as_completed(futures),
+                    total=len(candidates),
+                    desc="Procesando perceptual",
+                    unit="img",
+                    miniters=1,
+                    dynamic_ncols=True,
+                ):
+                    result = future.result()
+                    if result:
+                        file, phash = result
+                        group_manager.add_image(file, phash)
+
+            # Guardar caché actualizado al final
+            try:
+                with open(cache_path, "wb") as f:
+                    pickle.dump(cache, f)
+                print(f"Caché actualizado y guardado: {len(cache)} entradas")
+            except Exception as e:
+                print(f"Error al guardar caché: {e}")
+
         else:
             print("No hay candidatos para análisis perceptual.")
 
+        # ── Procesamiento de grupos ──
         kept = 0
         deleted = 0
         manual = 0
@@ -101,7 +150,7 @@ class Optimizer:
                 }
             )
 
-        # ── Summary y guardado FUERA del loop ──
+        # ── Summary y guardado ──
         self.report["summary"] = {
             "total_processed": len(candidates),
             "groups_found": len(group_manager.groups),
@@ -114,7 +163,15 @@ class Optimizer:
         with open(report_path, "w", encoding="utf-8") as f:
             json.dump(self.report, f, indent=2, ensure_ascii=False)
 
-        print(f"Optimización completada. Reporte guardado en: {report_path}")
+        # ── Resumen final legible ──
+        print(f"\nOptimización completada. Reporte guardado en: {report_path}")
+        print("Resultado final:")
+        print(f"  • Imágenes analizadas:          {len(candidates):,}")
+        print(f"  • Grupos detectados:            {len(group_manager.groups):,}")
+        print(f"  • Imágenes conservadas:         {kept:,}")
+        print(f"  • Archivos movidos/eliminados:  {deleted:,}")
+        print(f"  • Grupos para revisión manual:  {manual:,}")
+
         return self.report
 
     def _find_exact_duplicates(self) -> set:
@@ -129,7 +186,7 @@ class Optimizer:
             if h in hashes:
                 to_remove.add(file)
                 action = self._safe_delete(file)
-                #print(f"Duplicado exacto detectado y marcado: {file.name} → {action}")
+                # print(f"Duplicado exacto detectado y marcado: {file.name} → {action}")
             else:
                 hashes[h] = file  # La primera copia se conserva
 

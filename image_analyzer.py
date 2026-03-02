@@ -1,4 +1,6 @@
 import hashlib
+import cv2
+
 from pathlib import Path
 from typing import Optional, Tuple
 from unicodedata import name
@@ -127,5 +129,41 @@ class ImageAnalyzer:
             "snap",
             "selfie",
         ]
-        
+
         return any(keyword in name_lower for keyword in image_keywords)
+
+    @staticmethod
+    def orb_match_score(
+        img1_path: Path, img2_path: Path, threshold_matches: int = 50
+    ) -> float:
+        try:
+            img1 = cv2.imread(str(img1_path), cv2.IMREAD_GRAYSCALE)
+            img2 = cv2.imread(str(img2_path), cv2.IMREAD_GRAYSCALE)
+
+            if img1 is None or img2 is None:
+                return 0.0
+
+            orb = cv2.ORB_create(nfeatures=5000)
+            kp1, des1 = orb.detectAndCompute(img1, None)
+            kp2, des2 = orb.detectAndCompute(img2, None)
+
+            if des1 is None or des2 is None:
+                return 0.0
+
+            bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+            matches = bf.match(des1, des2)
+
+            if not matches:
+                return 0.0
+
+            good_matches = [
+                m for m in matches if m.distance < 75
+            ]  # Umbral de distancia
+
+            # Score basado en la cantidad y calidad de los matches
+            score = len(good_matches) / max(
+                len(kp1), len(kp2)
+            )  # Normalizado a porcentaje
+            return score if len(good_matches) >= threshold_matches else 0.0
+        except Exception:
+            return 0.0
