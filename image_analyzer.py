@@ -1,11 +1,14 @@
 import hashlib
 from pathlib import Path
 from typing import Optional, Tuple
-
+from unicodedata import name
+from skimage.transform import resize
 from PIL import Image
 import imagehash
 from skimage.metrics import structural_similarity as ssim
 from skimage import io
+
+import numpy as np
 
 
 class ImageAnalyzer:
@@ -42,33 +45,30 @@ class ImageAnalyzer:
             img2 = io.imread(img2_path)
 
             # Manejar canales (convertir a gris si uno es color y otro no)
-            if img1.ndim == 3 and img2.ndim == 3:
-                multichannel = True
-                channel_axis = -1
+            if img1.ndim == 3:
+                img1 = np.mean(img1, axis=2).astype(np.float32)
             else:
-                multichannel = False
-                channel_axis = None
-                # Convertir a escala de grises si es necesario
-                if img1.ndim == 3:
-                    img1 = img1.mean(axis=2).astype(img1.dtype)
-                if img2.ndim == 3:
-                    img2 = img2.mean(axis=2).astype(img2.dtype)
+                img1 = img1.astype(np.float32)
+            if img2.ndim == 3:
+                img2 = np.mean(img2, axis=2).astype(np.float32)
+            else:
+                img2 = img2.astype(np.float32)
 
-            if img1.shape != img2.shape:
-                min_h = min(img1.shape[0], img2.shape[0])
-                min_w = min(img1.shape[1], img2.shape[1])
-                img1 = img1[:min_h, :min_w]
-                img2 = img2[:min_h, :min_w]
+            # redimensionar a un tamaño común para comparación
+            target_size = (448, 448)
+            img1_r = resize(img1, target_size, anti_aliasing=True, mode="reflect")
+            img2_r = resize(img2, target_size, anti_aliasing=True, mode="reflect")
 
             score = ssim(
-                img1,
-                img2,
-                multichannel=multichannel,
-                channel_axis=channel_axis,
-                data_range=img1.max() - img1.min(),  # recomendado para estabilidad
+                img1_r,
+                img2_r,
+                data_range=img1_r.max() - img1_r.min(),
+                gaussian_weights=True,
+                sigma=1.5,  # Más tolerante a diferencias menores
+                use_sample_covariance=False,
             )
             return float(score)
-        except Exception as e:
+        except Exception:
             return 0.0
 
     @staticmethod
@@ -90,3 +90,42 @@ class ImageAnalyzer:
         width, height = ImageAnalyzer.get_resolution(file_path)
         res_factor = (width * height) / (1920 * 1080)
         return min(size / (width * height * 3), 1.0) * res_factor
+
+    @staticmethod
+    def is_likely_image(file_path: Path) -> bool:
+        """Detecta si un archivo es probablemente una imagen, incluso sin extensión."""
+        ext = file_path.suffix.lower()
+
+        # Extensiones conocidas
+        if ext in {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tiff"}:
+            return True
+
+        # Si tiene extensión pero no es de imagen, descartamos
+        if ext:
+            return False
+
+        # Sin extensión → chequeo inteligente por nombre
+        name_lower = file_path.name.lower()
+        image_keywords = [
+            "fb_img",
+            "img_",
+            "whatsapp",
+            "screenshot",
+            "captura",
+            "screen",
+            "shot",
+            "photo",
+            "foto",
+            "pic",
+            "dcim",
+            "camera",
+            "pano",
+            "burst",
+            "image",
+            "picture",
+            "img",
+            "snap",
+            "selfie",
+        ]
+        
+        return any(keyword in name_lower for keyword in image_keywords)

@@ -1,6 +1,7 @@
 from pathlib import Path
 import shutil
 from typing import Dict
+from tqdm import tqdm
 
 from send2trash import send2trash
 from decision_engine import DecisionEngine
@@ -28,19 +29,38 @@ class Optimizer:
         self.report = {"groups": [], "actions": [], "summary": {}}
 
     def run(self) -> Dict:
+        print("Paso 1: Buscando duplicados exactos...")
         exact_dups = self._find_exact_duplicates()
-        candidates = [
-            f for f in self.folder.iterdir()
-            if f.is_file() and f.suffix.lower() in {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
-            and f not in exact_dups
-        ]
+
+        print("Paso 2: Listando candidatos restantes...")
+        candidates = []
+        for file in self.folder.rglob("*"):
+            if (
+                file.is_file()
+                and ImageAnalyzer.is_likely_image(file)
+                and file not in exact_dups
+            ):
+                candidates.append(file)
+
+        print(f"Encontrados {len(candidates)} candidatos para análisis perceptual")
 
         group_manager = GroupManager()
-        for file in candidates:
-            phash = ImageAnalyzer.compute_phash(file)
-            if phash:  # opcional: para depurar
-                print(f"Procesando {file.name} → pHash: {phash[:12]}...")
-            group_manager.add_image(file, phash)
+        if candidates:
+            print("Anlizando similtud perceptual...")
+            for candidate in tqdm(
+                candidates,
+                desc="Procesando imágenes",
+                unit="imagen",
+                miniters=1,  # Actualiza cada imagen
+                dynamic_ncols=True,
+            ):
+                phash = ImageAnalyzer.compute_phash(candidate)
+                if phash:  # opcional: para depurar
+                    group_manager.add_image(candidate, phash)
+                else:
+                    print(f"Skip {candidate.name}: no se pudo calcular pHash")
+        else:
+            print("No hay candidatos para análisis perceptual.")
 
         kept = 0
         deleted = 0
@@ -52,28 +72,34 @@ class Optimizer:
 
             if best is None:
                 manual += 1
-                self.report["actions"].append({
-                    "type": "manual_review_needed",
-                    "group": group_str,
-                    "reason": "No se pudo determinar una versión claramente superior."
-                })
+                self.report["actions"].append(
+                    {
+                        "type": "manual_review_needed",
+                        "group": group_str,
+                        "reason": "No se pudo determinar una versión claramente superior.",
+                    }
+                )
             else:
                 kept += 1
                 for inferior in [f for f in group if f != best]:
                     action = self._safe_delete(inferior)
                     deleted += 1
-                    self.report["actions"].append({
-                        "keep": str(best),
-                        "delete": str(inferior),
-                        "action": action,
-                        "reason": "Versión inferior según el motor de decisión."
-                    })
+                    self.report["actions"].append(
+                        {
+                            "keep": str(best),
+                            "delete": str(inferior),
+                            "action": action,
+                            "reason": "Versión inferior según el motor de decisión.",
+                        }
+                    )
 
-            self.report["groups"].append({
-                "phash": phash_key,
-                "files": group_str,
-                "best": str(best) if best else "manual_review_needed",
-            })
+            self.report["groups"].append(
+                {
+                    "phash": phash_key,
+                    "files": group_str,
+                    "best": str(best) if best else "manual_review_needed",
+                }
+            )
 
         # ── Summary y guardado FUERA del loop ──
         self.report["summary"] = {
@@ -94,23 +120,18 @@ class Optimizer:
     def _find_exact_duplicates(self) -> set:
         hashes = {}
         to_remove = set()
-        for file in self.folder.iterdir():
-            if not file.is_file() or file.suffix.lower() not in {
-                ".jpg",
-                ".jpeg",
-                ".png",
-                ".gif",
-                ".bmp",
-                ".webp",
-            }:
+
+        for file in self.folder.rglob("*"):
+            if not file.is_file() or not ImageAnalyzer.is_likely_image(file):
                 continue
+
             h = ImageAnalyzer.compute_sha256(file)
             if h in hashes:
                 to_remove.add(file)
                 action = self._safe_delete(file)
-                print(f"Duplicado exacto eliminado: {file.name} → {action}")
+                #print(f"Duplicado exacto detectado y marcado: {file.name} → {action}")
             else:
-                hashes[h] = file
+                hashes[h] = file  # La primera copia se conserva
 
         return to_remove
 

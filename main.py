@@ -13,14 +13,9 @@ from optimizer import Optimizer
     help="Carpeta con imágenes a optimizar",
 )
 @click.option(
-    "--dry-run",
-    default=True,
-    help="Simular sin mover/borrar nada (recomendado la primera vez)",
-)
-@click.option(
     "--dry-run/--no-dry-run",
     default=True,
-    help="Simular sin mover/borrar nada (usa --no-dry-run para ejecutar de verdad)",
+    help="Simular (default) o ejecutar cambios reales (--no-dry-run)",
 )
 @click.option(
     "--trash-mode",
