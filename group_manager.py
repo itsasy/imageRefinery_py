@@ -72,13 +72,15 @@ class GroupManager:
         ):
             file_str = str(file)
             if phash_dict and file_str in phash_dict:
-                phashes[i] = phash_dict[file_str] 
+                phashes[i] = phash_dict[file_str]  # ← Objeto ImageHash
             else:
                 try:
                     img = ImageAnalyzer.load_image(file)
                     if img:
-                        phashes[i] = imagehash.phash(img)  # objeto
-                except Exception:
+                        phashes[i] = imagehash.phash(img)  # ← Objeto ImageHash
+                except Exception as e:
+                    if self.verbose:
+                        print(f"Error pHash {file.name}: {e}")
                     phashes[i] = None
 
         uf = UnionFind(n)
@@ -111,7 +113,7 @@ class GroupManager:
                     if phashes[i] is None or phashes[j] is None:
                         continue
 
-                    dist = phashes[i] - phashes[j]  # ← ahora sí funciona
+                    dist = phashes[i] - phashes[j]
                     if dist > self.phash_threshold:
                         continue
 

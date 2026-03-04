@@ -61,10 +61,47 @@ class DecisionEngine:
             return 0.0
 
     @staticmethod
-    def select_best_version(group: List[Path]) -> Optional[Path]:
-        if len(group) <= 1:
-            return group[0] if group else None
-        scores = {fp: DecisionEngine.score_image(fp) for fp in group}
-        max_score = max(scores.values())
-        bests = [fp for fp, sc in scores.items() if abs(sc - max_score) < 1e-4]
-        return bests[0] if len(bests) == 1 else None
+    def select_best_version(group: List[Path]) -> Path:
+        if not group:
+            return None
+
+        if len(group) == 1:
+            return group[0]
+
+        # Calcular scores con prioridad clara
+        scored = []
+        for fp in group:
+            try:
+                w, h = ImageAnalyzer.get_resolution(fp)
+                pixels = w * h
+                size_score = pixels  # absoluto, no normalizado
+
+                file_size = fp.stat().st_size
+
+                # Nitidez (más peso)
+                img_cv = cv2.imread(str(fp), cv2.IMREAD_GRAYSCALE)
+                sharpness = (
+                    cv2.Laplacian(img_cv, cv2.CV_64F).var() if img_cv is not None else 0
+                )
+
+                # Antigüedad (más antiguo = mejor)
+                age = time.time() - fp.stat().st_mtime
+
+                # Score combinado (ajusta pesos según tus preferencias)
+                total = (
+                    (size_score * 0.4)
+                    + (sharpness * 0.4)
+                    + (file_size * 0.1)
+                    + (age * 0.1)
+                )
+
+                scored.append((total, fp, sharpness, size_score))
+            except:
+                scored.append((-float("inf"), fp, 0, 0))
+
+        # Siempre elegir uno: orden descendente por score
+        scored.sort(reverse=True, key=lambda x: x[0])
+
+        best = scored[0][1]
+        print(f"Seleccionado automáticamente: {best.name} (score: {scored[0][0]:.2f})")
+        return best
