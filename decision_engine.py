@@ -36,7 +36,7 @@ class DecisionEngine:
             ):
                 penalty -= 60
 
-            # Bonus por antiguedad (si el archivo tiene una fecha de creación/modificación muy antigua, podría ser el original)
+            # Bonus por antiguedad
             try:
                 creation_time = file_path.stat().st_mtime
                 age_days = (time.time() - creation_time) / (3600 * 24)
@@ -48,17 +48,12 @@ class DecisionEngine:
                 resolution_score + compression_score + exif_score + penalty + age_bonus
             )
 
-            # Agrega nítidez
-            img_cv = cv2.imread(str(file_path))
+            # Corrige la nítidez
+            img_cv = cv2.imread(str(file_path), cv2.IMREAD_GRAYSCALE)
+            sharpness_score = 0.0
             if img_cv is not None:
-                sharpness = (
-                    cv2.Laplacian(img_cv, cv2.CV_64F).var() / 1000
-                )  # Normalizado
-                sharpness_score = (
-                    min(max(sharpness, 0) * 1.0) * 25
-                )  # hasta +25 por nitidez
-            else:
-                sharpness_score = 0.0
+                sharpness = cv2.Laplacian(img_cv, cv2.CV_64F).var() / 1000
+                sharpness_score = min(max(sharpness, 0.0) * 1.0) * 25
 
             total += sharpness_score
             return max(total, 0.0)

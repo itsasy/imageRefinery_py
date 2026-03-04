@@ -140,29 +140,35 @@ class Optimizer:
             if best is None:
                 manual += 1
                 manual_files_count += len(group)
+                moved_files = []
 
                 if not self.dry_run:
-                    # Crear carpeta por grupo
-                    group_folder_name = f"grupo_{idx:04d}"
+                    # Timestamp único para este grupo
+                    timestamp_suffix = datetime.now().strftime("_%Y%m%d_%H%M%S")
+
+                    group_folder_name = f"grupo_{idx:04d}{timestamp_suffix}"
                     group_folder = self.manual_review_folder / group_folder_name
                     group_folder.mkdir(exist_ok=True)
 
                     for file in group:
-                        dest = group_folder / file.name
+                        new_name = f"{file.stem}{timestamp_suffix}{file.suffix}"
+                        dest = group_folder / new_name
+
                         counter = 1
                         base = dest
                         while dest.exists():
-                            dest = base.with_stem(f"{base.stem}_{counter}")
+                            dest = group_folder / f"{base.stem}_{counter}{base.suffix}"
                             counter += 1
-                        shutil.move(str(file), str(dest))
 
+                        shutil.move(str(file), str(dest))
+                        moved_files.append(str(dest))
+
+                # Guardar info en reportes
                 manual_groups_data.append(
                     {
                         "group_id": idx,
-                        "group_folder": str(
-                            self.manual_review_folder / f"grupo_{idx:04d}"
-                        ),
-                        "files": group_str,
+                        "group_folder": str(group_folder),
+                        "files": moved_files,
                         "file_count": len(group),
                         "destination": str(self.manual_review_folder),
                         "reason": "Empate en puntuación - revisar manualmente",
@@ -172,11 +178,9 @@ class Optimizer:
                 self.report["actions"].append(
                     {
                         "type": "manual_review_needed",
-                        "group": group_str,
+                        "group": moved_files,
                         "file_count": len(group),
-                        "group_folder": str(
-                            self.manual_review_folder / f"grupo_{idx:04d}"
-                        ),
+                        "group_folder": str(group_folder),
                         "reason": "Empate en puntuación - revisar manualmente",
                     }
                 )

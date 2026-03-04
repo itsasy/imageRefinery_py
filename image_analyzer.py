@@ -26,14 +26,14 @@ class ImageAnalyzer:
 
     @staticmethod
     def compute_md5(file_path: Path) -> str:
-        sha256_hash = hashlib.md5()
+        md5_hash = hashlib.md5()
         with open(file_path, "rb") as f:
             for byte_block in iter(lambda: f.read(4096), b""):
-                sha256_hash.update(byte_block)
-        return sha256_hash.hexdigest()
+                md5_hash.update(byte_block)
+        return md5_hash.hexdigest()
 
     @staticmethod
-    def compute_phash(file_path: Path) -> Optional[str]:
+    def compute_phash(file_path: Path) -> Optional[imagehash.ImageHash]:
         try:
             img = Image.open(file_path)
             return imagehash.phash(img)
@@ -61,12 +61,14 @@ class ImageAnalyzer:
             img1_r = resize(img1, target_size, anti_aliasing=True, mode="reflect")
             img2_r = resize(img2, target_size, anti_aliasing=True, mode="reflect")
 
+            data_range = max(img1_r.max() - img1_r.min(), 1e-6)
+
             score = ssim(
                 img1_r,
                 img2_r,
-                data_range=img1_r.max() - img1_r.min(),
+                data_range=data_range,
                 gaussian_weights=True,
-                sigma=1.5,  # Más tolerante a diferencias menores
+                sigma=1.5,
                 use_sample_covariance=False,
             )
             return float(score)
