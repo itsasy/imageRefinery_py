@@ -1,74 +1,155 @@
 from pathlib import Path
-from typing import Dict, List
+from typing import List, Dict, Optional
 
 import imagehash
+from collections import defaultdict
+from tqdm import tqdm
+
 from image_analyzer import ImageAnalyzer
+
+
+class UnionFind:
+    def __init__(self, size: int):
+        self.parent = list(range(size))
+        self.rank = [0] * size
+
+    def find(self, x: int) -> int:
+        if self.parent[x] != x:
+            self.parent[x] = self.find(self.parent[x])
+        return self.parent[x]
+
+    def union(self, x: int, y: int) -> bool:
+        root_x = self.find(x)
+        root_y = self.find(y)
+        if root_x == root_y:
+            return False
+        if self.rank[root_x] < self.rank[root_y]:
+            self.parent[root_x] = root_y
+        elif self.rank[root_x] > self.rank[root_y]:
+            self.parent[root_y] = root_x
+        else:
+            self.parent[root_y] = root_x
+            self.rank[root_x] += 1
+        return True
 
 
 class GroupManager:
     """
-    Agrupación por similitud perceptual:
-    phash como filtro rápido
-    + validación SSIM / ORB
-    + transitividad ligera (comparar contra múltiples miembros)
-    + fusión automática de grupos conectados
+    Agrupación perceptual optimizada:
+    - Bucketización por prefijo pHash (reduce comparaciones drásticamente)
+    - Union-Find para transitividad garantizada
+    - Validación ORB > SSIM
+    - Soporte para phash_dict precalculado (desde caché)
     """
 
     def __init__(
         self,
-        phash_threshold: int = 14,  # 14-18 suele ser buen rango
-        ssim_threshold: float = 0.88,  # 0.85-0.90 para más permisividad
-        orb_threshold: int = 50,  # Mínimo de keypoints coincidentes para considerar match
+        phash_threshold: int = 18,
+        similarity_threshold: float = 0.80,
+        orb_threshold: float = 0.60,
+        orb_min_matches: int = 30,
         verbose: bool = False,
     ):
         self.phash_threshold = phash_threshold
-        self.ssim_threshold = ssim_threshold
-        self.orb_threshold = orb_threshold  # Nuevo parámetro para ORB
+        self.similarity_threshold = similarity_threshold
+        self.orb_min_matches = orb_min_matches
+        self.orb_threshold = orb_threshold
         self.verbose = verbose
-        self.groups: Dict[str, List[Path]] = {}
 
-    def add_image(self, file_path: Path, phash: str) -> None:
-        if phash is None:
-            return
+    def group_images(
+        self,
+        files: List[Path],
+        phash_dict: Optional[Dict[str, imagehash.ImageHash]] = None,
+    ) -> List[List[Path]]:
+        n = len(files)
+        if n == 0:
+            return []
 
-        found = False
-        for rep_phash, group in list(self.groups.items()):
-            dist = self.phash_distance(phash, rep_phash)
+        # 1. Obtener pHash (prioridad: phash_dict > calcular)
+        phashes = [None] * n
+        for i, file in tqdm(
+            enumerate(files), total=n, desc="Obteniendo pHash", unit="img"
+        ):
+            file_str = str(file)
+            if phash_dict and file_str in phash_dict:
+                phashes[i] = phash_dict[file_str] 
+            else:
+                try:
+                    img = ImageAnalyzer.load_image(file)
+                    if img:
+                        phashes[i] = imagehash.phash(img)  # objeto
+                except Exception:
+                    phashes[i] = None
 
-            if dist <= self.phash_threshold:
-                # Calcular SSIM y ORB solo si pHash está suficientemente cerca
-                ssim_score = ImageAnalyzer.compute_ssim(group[0], file_path)
-                orb_score = ImageAnalyzer.orb_match_score(
-                    group[0], file_path, self.orb_threshold
-                )
+        uf = UnionFind(n)
 
-                # Combinación inteligente: tomamos el máximo, pero con peso diferente
-                # ORB es más confiable para recortes, así que le damos más importancia
-                final_score = max(ssim_score * 0.6, orb_score * 1.0)
+        # 2. Bucketización por prefijo string
+        buckets = defaultdict(list)
+        for idx, h in enumerate(phashes):
+            if h is None:
+                continue
+            prefix = str(h)[:8]
+            buckets[prefix].append(idx)
 
-                if self.verbose:
-                    print(
-                        f"Distancia pHash: {dist} | SSIM: {ssim_score:.3f} | ORB: {orb_score:.3f} | Final: {final_score:.3f}"
+        print(f"Bucketización completada: {len(buckets)} buckets")
+
+        # 3. Comparar dentro de buckets
+        total_comparisons = 0
+        unions_count = 0
+
+        for prefix, indices in tqdm(buckets.items(), desc="Procesando buckets"):
+            bucket_size = len(indices)
+            if bucket_size <= 1:
+                continue
+
+            for i_pos in range(bucket_size):
+                i = indices[i_pos]
+                for j_pos in range(i_pos + 1, bucket_size):
+                    j = indices[j_pos]
+                    total_comparisons += 1
+
+                    if phashes[i] is None or phashes[j] is None:
+                        continue
+
+                    dist = phashes[i] - phashes[j]  # ← ahora sí funciona
+                    if dist > self.phash_threshold:
+                        continue
+
+                    ssim_score = ImageAnalyzer.compute_ssim(files[i], files[j])
+                    orb_score = ImageAnalyzer.orb_match_score(
+                        files[i], files[j], min_matches=self.orb_min_matches
                     )
-
-                if final_score >= self.ssim_threshold:
-                    group.append(file_path)
-                    found = True
 
                     if self.verbose:
                         print(
-                            f"   → ¡Agrupada! {file_path.name} con grupo {rep_phash[:8]} "
-                            f"(dist={dist}, final_score={final_score:.3f})"
+                            f"  {files[i].name} vs {files[j].name} | SSIM={ssim_score:.3f} ORB={orb_score:.3f}"
                         )
-                    break
 
-        if not found:
-            self.groups[phash] = [file_path]
-            if self.verbose:
-                print(f"Nuevo grupo creado para {file_path.name}")
+                    if (
+                        orb_score >= self.orb_threshold
+                        or ssim_score >= self.similarity_threshold
+                    ):
+                        if uf.union(i, j):
+                            unions_count += 1
+
+        print(f"Total comparaciones reales: {total_comparisons:,}")
+        print(f"Uniones realizadas: {unions_count:,}")
+
+        # 4. Construir grupos
+        clusters = defaultdict(list)
+        for i in range(n):
+            if phashes[i] is not None:
+                root = uf.find(i)
+                clusters[root].append(files[i])
+
+        real_groups = [g for g in clusters.values() if len(g) > 1]
+
+        print(f"Grupos finales encontrados (>1 imagen): {len(real_groups)}")
+
+        return real_groups
 
     @staticmethod
     def phash_distance(hash1: str, hash2: str) -> int:
-        hash1 = imagehash.hex_to_hash(hash1)
-        hash2 = imagehash.hex_to_hash(hash2)
-        return hash1 - hash2
+        h1 = imagehash.hex_to_hash(hash1)
+        h2 = imagehash.hex_to_hash(hash2)
+        return h1 - h2

@@ -36,7 +36,7 @@ class ImageAnalyzer:
     def compute_phash(file_path: Path) -> Optional[str]:
         try:
             img = Image.open(file_path)
-            return str(imagehash.phash(img))
+            return imagehash.phash(img)
         except Exception:
             return None
 
@@ -134,8 +134,13 @@ class ImageAnalyzer:
 
     @staticmethod
     def orb_match_score(
-        img1_path: Path, img2_path: Path, threshold_matches: int = 50
+        img1_path: Path, img2_path: Path, min_matches: int = 50
     ) -> float:
+        """
+        Calcula similitud usando ORB feature matching.
+        Retorna score 0-1 basado en número de good matches normalizado.
+        """
+
         try:
             img1 = cv2.imread(str(img1_path), cv2.IMREAD_GRAYSCALE)
             img2 = cv2.imread(str(img2_path), cv2.IMREAD_GRAYSCALE)
@@ -143,27 +148,35 @@ class ImageAnalyzer:
             if img1 is None or img2 is None:
                 return 0.0
 
-            orb = cv2.ORB_create(nfeatures=5000)
+            orb = cv2.ORB_create(nfeatures=5000)  # Más keypoints = más robusto
             kp1, des1 = orb.detectAndCompute(img1, None)
             kp2, des2 = orb.detectAndCompute(img2, None)
 
-            if des1 is None or des2 is None:
+            if des1 is None or des2 is None or len(des1) == 0 or len(des2) == 0:
                 return 0.0
 
             bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
             matches = bf.match(des1, des2)
 
-            if not matches:
+            # Good matches: distancia baja
+            good_matches = [m for m in matches if m.distance < 75]
+
+            # Score normalizado por el menor número de keypoints
+            min_kp = min(len(kp1), len(kp2))
+            if min_kp == 0:
                 return 0.0
 
-            good_matches = [
-                m for m in matches if m.distance < 75
-            ]  # Umbral de distancia
+            score = len(good_matches) / min_kp
 
-            # Score basado en la cantidad y calidad de los matches
-            score = len(good_matches) / max(
-                len(kp1), len(kp2)
-            )  # Normalizado a porcentaje
-            return score if len(good_matches) >= threshold_matches else 0.0
-        except Exception:
+            # Solo considerar match si hay suficientes good matches
+            if len(good_matches) < min_matches:
+                return 0.0
+
+            return min(score, 1.0)
+        except Exception as e:
+            print(f"Error ORB: {e}")
             return 0.0
+
+    @staticmethod
+    def load_image(file_path: Path):
+        return Image.open(file_path).convert("RGB")
